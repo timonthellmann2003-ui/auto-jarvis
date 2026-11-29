@@ -168,7 +168,7 @@ class Ui(private val c: Context) {
      * Große Anzeige für einen Wert, z. B. "KÜHLWASSER 90".
      * Optional mit Balken darunter. Bei Warnung wird die Kachel rot.
      */
-    inner class Kachel(beschriftung: String, mitBalken: Boolean = false, gross: Boolean = false) {
+    inner class Kachel(beschriftung: String, mitBalken: Boolean = false, gross: Boolean = false, mitUnter: Boolean = false) {
         private val hintergrund = GradientDrawable(
             GradientDrawable.Orientation.TOP_BOTTOM, intArrayOf(KACHEL_HELL, KACHEL)
         ).apply {
@@ -177,9 +177,19 @@ class Ui(private val c: Context) {
         }
         private var warnungJetzt: Boolean? = null
 
+        private val titel = TextView(c).apply {
+            text = beschriftung.uppercase()
+            textSize = 12f
+            letterSpacing = 0.12f
+            typeface = SPORT_SCHMAL
+            setTextColor(BLAU)
+            gravity = Gravity.CENTER
+            maxLines = 1
+        }
+
         val wert: TextView = TextView(c).apply {
             text = "–"
-            textSize = if (gross) 64f else 46f
+            textSize = if (gross) 64f else 40f
             setTextColor(TEXT)
             typeface = SPORT
             gravity = Gravity.CENTER
@@ -189,25 +199,56 @@ class Ui(private val c: Context) {
 
         val balken: Balken? = if (mitBalken) Balken(c) else null
 
+        /** Kleine Zeile unter dem Wert, z. B. "Ø Fahrt 6,4" oder "3. Gang". */
+        val unter: TextView? = if (mitUnter) TextView(c).apply {
+            textSize = 12f
+            letterSpacing = 0.06f
+            typeface = SPORT_SCHMAL
+            setTextColor(GEDAEMPFT)
+            gravity = Gravity.CENTER
+            maxLines = 1
+            ellipsize = TextUtils.TruncateAt.END
+        } else null
+        private var nacht = false
+        private var hervorgehoben: Int? = null
+
+        fun unterText(text: String, farbe: Int? = null) {
+            val u = unter ?: return
+            if (u.text.toString() != text) u.text = text
+            u.setTextColor(farbe ?: if (nacht) Color.rgb(140, 40, 40) else GEDAEMPFT)
+        }
+
+        /** Nachts rote Schrift statt weißer. */
+        fun setzeNacht(n: Boolean) {
+            if (n == nacht) return
+            nacht = n
+            faerbeWert()
+            titel.setTextColor(if (n) Color.rgb(140, 40, 40) else BLAU)
+        }
+
+        /** Wert z. B. grün färben (Schub); null = normal. */
+        fun hebeHervor(farbe: Int?) {
+            if (farbe == hervorgehoben) return
+            hervorgehoben = farbe
+            faerbeWert()
+        }
+
+        private fun faerbeWert() {
+            wert.setTextColor(hervorgehoben ?: if (nacht) Color.rgb(255, 70, 70) else TEXT)
+        }
+
         val ansicht: LinearLayout = LinearLayout(c).apply {
             orientation = LinearLayout.VERTICAL
             background = hintergrund
             setPadding(dp(10), dp(10), dp(10), dp(12))
-            addView(TextView(c).apply {
-                text = beschriftung.uppercase()
-                textSize = 13f
-                letterSpacing = 0.12f
-                typeface = SPORT_SCHMAL
-                setTextColor(BLAU)
-                gravity = Gravity.CENTER
-                maxLines = 1
-            })
+            addView(titel)
             addView(wert, LinearLayout.LayoutParams(LinearLayout.LayoutParams.MATCH_PARENT, 0, 1f))
             balken?.let {
                 addView(it, LinearLayout.LayoutParams(LinearLayout.LayoutParams.MATCH_PARENT, dp(6)).apply {
                     leftMargin = dp(6); rightMargin = dp(6)
                 })
             }
+            unter?.let { addView(it) }
             layoutParams = LinearLayout.LayoutParams(0, LinearLayout.LayoutParams.MATCH_PARENT, if (gross) 2f else 1f).apply {
                 setMargins(dp(5), dp(5), dp(5), dp(5))
             }

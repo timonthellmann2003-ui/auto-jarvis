@@ -9,7 +9,10 @@ import android.graphics.PixelFormat
 import android.graphics.drawable.GradientDrawable
 import android.os.Build
 import android.provider.Settings
+import android.text.SpannableStringBuilder
+import android.text.Spanned
 import android.text.TextUtils
+import android.text.style.ForegroundColorSpan
 import android.view.Gravity
 import android.view.MotionEvent
 import android.view.View
@@ -22,14 +25,16 @@ import de.autojarvis.Verbindung
 
 /**
  * Kleine schwebende Leiste über allen Apps (auch über Android Auto).
- * Zeigt "● 87 KM/H │ 90 °C · 14,1 V · 6,4 L/100 · Ø 7,1", wird bei Warnungen rot und pulsiert,
- * und bietet "Vorlesen", wenn Fehler warten.
+ * Oben ein Schaltblitz, darunter "● 87 KM/H [3▲] │ 90 °C · 14,1 V · 6,4 L/100 · 320 km  ✕".
+ * Wird bei Warnungen rot und pulsiert, bietet "Vorlesen", wenn Fehler warten.
+ * Mit dem ✕ verschwindet sie; auf dem Dashboard holt man sie wieder.
  * Lässt sich mit dem Finger verschieben; die Position wird gemerkt.
  */
 class Leiste(
     private val c: Context,
     private val onVorlesen: () -> Unit,
-    private val onSchliessen: () -> Unit,
+    private val onSpaeter: () -> Unit,
+    private val onAusblenden: () -> Unit,
 ) {
     companion object {
         fun erlaubt(c: Context) = Build.VERSION.SDK_INT < 23 || Settings.canDrawOverlays(c)
@@ -42,9 +47,11 @@ class Leiste(
     private val normal = Color.argb(215, 8, 8, 11)
     private val hintergrund = GradientDrawable().apply {
         setColor(normal)
-        cornerRadius = ui.dp(28).toFloat()
+        cornerRadius = ui.dp(30).toFloat()
         setStroke(ui.dp(2), Ui.AKZENT)
     }
+
+    private val blitz = Schaltblitz(c)
 
     /** Grün = verbunden, gelb = verbindet, rot = keine Verbindung. */
     private val punkt = View(c).apply {
@@ -68,7 +75,17 @@ class Leiste(
         typeface = Ui.SPORT_SCHMAL
         letterSpacing = 0.1f
         text = "KM/H"
-        setPadding(ui.dp(4), 0, ui.dp(10), 0)
+        setPadding(ui.dp(4), 0, ui.dp(8), 0)
+    }
+
+    private val gangHintergrund = GradientDrawable().apply { cornerRadius = ui.dp(6).toFloat(); setColor(Color.argb(30, 255, 255, 255)) }
+    private val gang = TextView(c).apply {
+        textSize = 16f
+        typeface = Ui.SPORT
+        setTextColor(Ui.TEXT)
+        background = gangHintergrund
+        setPadding(ui.dp(7), ui.dp(1), ui.dp(7), ui.dp(1))
+        text = "–"
     }
 
     private val trenner = View(c).apply { setBackgroundColor(Color.argb(70, 255, 255, 255)) }
@@ -79,7 +96,7 @@ class Leiste(
         typeface = Ui.SPORT
         maxLines = 1
         ellipsize = TextUtils.TruncateAt.END
-        maxWidth = ui.dp(420)
+        maxWidth = ui.dp(440)
         setPadding(ui.dp(10), 0, 0, 0)
         text = "JARVIS"
     }
@@ -94,29 +111,55 @@ class Leiste(
         setOnClickListener { onVorlesen() }
     }
 
-    private val schliessen = TextView(c).apply {
-        text = "✕"
-        textSize = 18f
-        setTextColor(Ui.GEDAEMPFT)
-        setPadding(ui.dp(12), ui.dp(6), ui.dp(4), ui.dp(6))
+    private val spaeter = TextView(c).apply {
+        text = "SPÄTER"
+        textSize = 13f
+        typeface = Ui.SPORT_SCHMAL
+        letterSpacing = 0.08f
+        setTextColor(Color.rgb(220, 220, 225))
+        background = ui.welle(Color.argb(40, 255, 255, 255), 20)
+        setPadding(ui.dp(12), ui.dp(8), ui.dp(12), ui.dp(8))
         visibility = View.GONE
-        setOnClickListener { onSchliessen() }
+        setOnClickListener { onSpaeter() }
     }
 
-    private val ansicht = LinearLayout(c).apply {
+    /** ✕: Leiste ausblenden. Groß genug zum Treffen während der Fahrt. */
+    private val weg = TextView(c).apply {
+        text = "✕"
+        textSize = 16f
+        gravity = Gravity.CENTER
+        setTextColor(Color.WHITE)
+        background = ui.welle(Color.argb(40, 255, 255, 255), 20)
+        contentDescription = "Leiste ausblenden"
+        setOnClickListener { onAusblenden() }
+    }
+
+    private val zeile = LinearLayout(c).apply {
         orientation = LinearLayout.HORIZONTAL
         gravity = Gravity.CENTER_VERTICAL
-        background = hintergrund
-        setPadding(ui.dp(14), ui.dp(6), ui.dp(16), ui.dp(6))
         addView(punkt, LinearLayout.LayoutParams(ui.dp(10), ui.dp(10)).apply { rightMargin = ui.dp(4) })
         addView(tempo)
         addView(einheit)
+        addView(gang, LinearLayout.LayoutParams(LinearLayout.LayoutParams.WRAP_CONTENT, LinearLayout.LayoutParams.WRAP_CONTENT).apply { rightMargin = ui.dp(10) })
         addView(trenner, LinearLayout.LayoutParams(ui.dp(1), ui.dp(26)))
         addView(werte)
         addView(vorlesen, LinearLayout.LayoutParams(
             LinearLayout.LayoutParams.WRAP_CONTENT, LinearLayout.LayoutParams.WRAP_CONTENT
         ).apply { leftMargin = ui.dp(12) })
-        addView(schliessen)
+        addView(spaeter, LinearLayout.LayoutParams(
+            LinearLayout.LayoutParams.WRAP_CONTENT, LinearLayout.LayoutParams.WRAP_CONTENT
+        ).apply { leftMargin = ui.dp(8) })
+        addView(weg, LinearLayout.LayoutParams(ui.dp(36), ui.dp(36)).apply { leftMargin = ui.dp(10) })
+    }
+
+    private val ansicht = LinearLayout(c).apply {
+        orientation = LinearLayout.VERTICAL
+        background = hintergrund
+        setPadding(ui.dp(14), ui.dp(6), ui.dp(8), ui.dp(6))
+        addView(blitz, LinearLayout.LayoutParams(LinearLayout.LayoutParams.MATCH_PARENT, ui.dp(4)).apply {
+            leftMargin = ui.dp(16); rightMargin = ui.dp(24); bottomMargin = ui.dp(4)
+        })
+        addView(zeile)
         alpha = 0f
     }
 
@@ -142,8 +185,10 @@ class Leiste(
     }
 
     private var warnungJetzt = false
+    private var nachtJetzt: Boolean? = null
     private var verbindung = Verbindung.AUS
     private var statusText = "JARVIS"
+    private var letzterWerteText: CharSequence = ""
 
     init {
         verschiebbar()
@@ -153,20 +198,41 @@ class Leiste(
     }
 
     fun zeige(f: Fahrzeug, offeneFehler: Int) {
-        setze(tempo, if (verbindung == Verbindung.VERBUNDEN) f.tempoKmh?.toString() ?: "–" else "–")
+        val verbunden = verbindung == Verbindung.VERBUNDEN
+        val nacht = Nachtmodus.aktiv(c)
+        if (nacht != nachtJetzt) {
+            nachtJetzt = nacht
+            tempo.setTextColor(Nachtfarben.text(nacht))
+            werte.setTextColor(Nachtfarben.text(nacht))
+        }
+        setze(tempo, if (verbunden) f.tempoKmh?.toString() ?: "–" else "–")
+        blitz.drehzahl = if (verbunden) f.drehzahl ?: 0 else 0
 
-        if (verbindung == Verbindung.VERBUNDEN) {
-            val teile = mutableListOf<String>()
-            teile += f.kuehlwasserC?.let { "$it °C" } ?: "– °C"
-            teile += f.spannungText()?.let { "$it V" } ?: "– V"
-            teile += f.verbrauchText() ?: "– L/100"
-            f.schnittFahrt?.let { teile += "Ø ${Fahrzeug.komma(it)}" }
-            setze(werte, teile.joinToString("  ·  "))
+        setze(gang, if (verbunden) f.gang?.let { if (f.schaltTipp) "$it ▲" else "$it" } ?: "–" else "–")
+        gangHintergrund.setColor(if (f.schaltTipp && verbunden) Ui.GELB else Color.argb(30, 255, 255, 255))
+        gang.setTextColor(if (f.schaltTipp && verbunden) Color.BLACK else Nachtfarben.text(nacht))
+
+        if (verbunden) {
+            val t = SpannableStringBuilder()
+            fun teil(text: String, farbe: Int? = null) {
+                if (t.isNotEmpty()) t.append("  ·  ")
+                val start = t.length
+                t.append(text)
+                if (farbe != null) t.setSpan(ForegroundColorSpan(farbe), start, t.length, Spanned.SPAN_EXCLUSIVE_EXCLUSIVE)
+            }
+            if (f.glaette) teil("❄", Ui.BLAU)
+            val temp = f.kuehlwasserC?.let { "$it °C" } ?: "– °C"
+            if (f.kalt) teil("$temp KALT", Ui.BLAU) else teil(temp)
+            teil(f.spannungText()?.let { "$it V" } ?: "– V")
+            if (f.schub) teil("SCHUB 0,0", Ui.GRUEN) else teil(f.verbrauchText() ?: "– L/100")
+            f.reichweiteKm?.let { teil("$it km", if (it < 50) Ui.AKZENT else null) }
+            if (t.toString() != letzterWerteText.toString()) { werte.text = t; letzterWerteText = t }
         } else {
             setze(werte, statusText)
+            letzterWerteText = statusText
         }
 
-        val warnung = verbindung == Verbindung.VERBUNDEN &&
+        val warnung = verbunden &&
             ((f.kuehlwasserC ?: 0) >= JarvisService.MOTOR_HEISS || JarvisService.spannungWarnung(f))
         if (warnung != warnungJetzt) {
             warnungJetzt = warnung
@@ -178,10 +244,10 @@ class Leiste(
         if (offeneFehler > 0) {
             setze(vorlesen, if (offeneFehler == 1) "1 FEHLER · VORLESEN" else "$offeneFehler FEHLER · VORLESEN")
             vorlesen.visibility = View.VISIBLE
-            schliessen.visibility = View.VISIBLE
+            spaeter.visibility = View.VISIBLE
         } else {
             vorlesen.visibility = View.GONE
-            schliessen.visibility = View.GONE
+            spaeter.visibility = View.GONE
         }
     }
 
@@ -190,7 +256,7 @@ class Leiste(
         verbindung = v
         statusText = kurz
         (punkt.background as? GradientDrawable)?.setColor(Ui.punktFarbe(v))
-        if (v != Verbindung.VERBUNDEN) setze(werte, kurz)
+        if (v != Verbindung.VERBUNDEN) { setze(werte, kurz); letzterWerteText = kurz }
     }
 
     fun entferne() {
@@ -237,9 +303,6 @@ class Leiste(
                 else -> false
             }
         }
-        punkt.setOnTouchListener(ziehen)
-        tempo.setOnTouchListener(ziehen)
-        einheit.setOnTouchListener(ziehen)
-        werte.setOnTouchListener(ziehen)
+        listOf(punkt, tempo, einheit, gang, werte, blitz).forEach { it.setOnTouchListener(ziehen) }
     }
 }

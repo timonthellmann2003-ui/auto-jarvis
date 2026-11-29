@@ -15,7 +15,8 @@ class Verbrauch(private val c: Context) {
 
     var fahrtLiter = 0.0
         private set
-    private var fahrtKm = 0.0
+    var fahrtKm = 0.0
+        private set
     private var gesamtLiter = prefs.getFloat("gesamt_liter_v2", 0f).toDouble()
     private var gesamtKm = prefs.getFloat("gesamt_km_v2", 0f).toDouble()
     private var letzteSpeicherung = System.currentTimeMillis()
@@ -52,6 +53,11 @@ class Verbrauch(private val c: Context) {
         if (fahrtKm > 0.5) fahrtLiter / fahrtKm * 100 else null,
         if (gesamtKm > 0.5) gesamtLiter / gesamtKm * 100 else null,
     )
+
+    /** Neue Fahrt: Zähler für "diese Fahrt" auf null. */
+    fun neueFahrt() {
+        fahrtLiter = 0.0; fahrtKm = 0.0
+    }
 
     fun speichere() {
         letzteSpeicherung = System.currentTimeMillis()
