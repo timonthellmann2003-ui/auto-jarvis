@@ -1,0 +1,23 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+    <!-- Immer dunkel, egal wie das Gerät eingestellt ist: blendet nachts nicht. -->
+    <style name="Jarvis" parent="android:Theme.Material.NoActionBar">
+        <item name="android:colorPrimary">#08080B</item>
+        <item name="android:colorPrimaryDark">#08080B</item>
+        <item name="android:colorAccent">#E41824</item>
+        <item name="android:colorControlActivated">#E41824</item>
+        <item name="android:windowBackground">@color/hintergrund</item>
+        <item name="android:statusBarColor">#08080B</item>
+        <item name="android:navigationBarColor">#08080B</item>
+        <item name="android:textColorPrimary">#F5F5F7</item>
+        <item name="android:textColorSecondary">#8C8C96</item>
+        <item name="android:alertDialogTheme">@style/Jarvis.Dialog</item>
+    </style>
+
+    <style name="Jarvis.Dialog" parent="android:Theme.Material.Dialog.Alert">
+        <item name="android:colorAccent">#E41824</item>
+        <item name="android:colorControlActivated">#E41824</item>
+        <item name="android:windowBackground">@drawable/dialog_hintergrund</item>
+        <item name="android:textColorPrimary">#F5F5F7</item>
+    </style>
+</resources>

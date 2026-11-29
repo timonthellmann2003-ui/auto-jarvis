@@ -26,8 +26,29 @@ object Sprache {
     fun antworte(frage: String, f: Fahrzeug): Antwort {
         val q = frage.lowercase()
         return when {
+            (q.contains("lösch") || q.contains("losch") || q.contains("zurücksetz")) &&
+                (q.contains("fehler") || q.contains("code") || q.contains("leuchte")) ->
+                Antwort.FehlerLoeschen
             q.contains("fehler") || q.contains("code") || q.contains("kontrollleuchte") ->
                 Antwort.FehlerLesen
+            q.contains("woche") || q.contains("monat") || q.contains("statistik") ->
+                Antwort.Statistik
+            q.contains("rekord") || q.contains("bestzeit") ->
+                Antwort.Rekorde
+            q.contains("batterie") && (q.contains("zustand") || q.contains("wie ist") || q.contains("test") || q.contains("gut")) ->
+                Antwort.Batterie
+            q.contains("weit") || q.contains("reichweite") || q.contains("tank") ->
+                Antwort.Text(reichweiteSatz(f))
+            q.contains("gefahren") || q.contains("note") || q.contains("sparsam") ->
+                Antwort.Text(noteSatz(f))
+            q.contains("service") || q.contains("ölwechsel") || q.contains("inspektion") ->
+                Antwort.Service
+            q.contains("leistung") || Regex("\\bps\\b").containsMatchIn(q) ->
+                Antwort.Text(f.ps?.let { "Gerade $it PS." } ?: "Leistung unbekannt.")
+            q.contains("gang") ->
+                Antwort.Text(f.gang?.let { "${it}. Gang." } ?: "Gang nicht erkannt.")
+            q.contains("draußen") || q.contains("außen") || q.contains("glatt") ->
+                Antwort.Text(f.ansaugC?.let { "Ansaugluft $it Grad." } ?: "Außentemperatur unbekannt.")
             q.contains("warm") || q.contains("temperatur") || q.contains("kühl") || q.contains("heiß") ->
                 Antwort.Text(f.kuehlwasserC?.let { "Kühlwasser $it Grad." } ?: "Kühlwasser unbekannt.")
             q.contains("batterie") || q.contains("volt") || q.contains("spannung") ->
@@ -64,8 +85,44 @@ object Sprache {
         return if (teile.isEmpty()) "Verbrauch noch unbekannt." else teile.joinToString(" ")
     }
 
+    fun reichweiteSatz(f: Fahrzeug): String {
+        val km = f.reichweiteKm ?: return "Reichweite unbekannt. Bitte nach dem Tanken auf Getankt drücken."
+        return "Noch etwa ${(km / 5) * 5} Kilometer." + (f.tankL?.let { " Im Tank ${Math.round(it)} Liter." } ?: "")
+    }
+
+    fun noteSatz(f: Fahrzeug): String {
+        val n = f.note ?: return "Noch zu kurz für eine Note."
+        return "Spar-Note $n von 10." + if (n >= 8) " Sehr sparsam." else if (n <= 4) " Sanfter fahren spart Sprit." else ""
+    }
+
+    fun serviceSatz(km: Double?): String = when {
+        km == null -> "Kein Service eingestellt."
+        km <= 0 -> "Service ist fällig."
+        else -> "Service in ${(Math.round(km / 10) * 10)} Kilometern."
+    }
+
+    fun batterieSatz(startV: Double?): String {
+        val v = startV ?: return "Noch kein Startvorgang gemessen."
+        return when (Fahrlogik.batterieZustand(v)) {
+            "gut" -> "Batterie gut. Beim Anlassen ${Fahrzeug.komma(v)} Volt."
+            "schwächelt" -> "Batterie schwächelt. Beim Anlassen nur ${Fahrzeug.komma(v)} Volt. Bald prüfen lassen."
+            else -> "Batterie schwach. Beim Anlassen nur ${Fahrzeug.komma(v)} Volt. Bitte bald tauschen."
+        }
+    }
+
+    fun statistikSatz(woche: Fahrtdaten.Zeitraum, preis: Double): String =
+        "Diese Woche ${Math.round(woche.km)} Kilometer in ${woche.fahrten} Fahrten, ${Fahrzeug.euro(woche.liter * preis)} Euro Sprit."
+
+    fun rekordSatz(rekorde: List<Fahrtdaten.Rekord>): String =
+        if (rekorde.isEmpty()) "Noch keine Rekorde." else rekorde.joinToString(" ") { "${it.name} ${it.wert.replace("km/h", "Kilometer pro Stunde").replace(" s", " Sekunden").replace("L/100", "Liter")}." }
+
     sealed class Antwort {
         data class Text(val text: String) : Antwort()
         object FehlerLesen : Antwort()
+        object FehlerLoeschen : Antwort()
+        object Statistik : Antwort()
+        object Rekorde : Antwort()
+        object Batterie : Antwort()
+        object Service : Antwort()
     }
 }
