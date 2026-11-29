@@ -8,6 +8,9 @@ import android.app.Service
 import android.content.Context
 import android.content.Intent
 import android.content.pm.ServiceInfo
+import android.media.AudioAttributes
+import android.media.AudioFocusRequest
+import android.media.AudioManager
 import android.net.ConnectivityManager
 import android.net.NetworkCapabilities
 import android.net.wifi.WifiManager
@@ -23,7 +26,9 @@ import android.speech.tts.TextToSpeech
 import android.speech.tts.UtteranceProgressListener
 import de.autojarvis.Einstellungen
 import de.autojarvis.Entdeckung
+import de.autojarvis.Verbindung
 import de.autojarvis.obd.ObdClient
+import java.io.IOException
 import java.net.Inet4Address
 import java.util.Locale
 import java.util.concurrent.atomic.AtomicBoolean
@@ -42,10 +47,14 @@ class JarvisService : Service() {
         private const val MOTOR_WIEDER_OK = 105
         const val LADESPANNUNG_MIN = 13.0
         const val BATTERIE_MIN = 12.0
+        /** So lange dauert eine Abfragerunde mindestens, damit der Faden nicht leer durchdreht (spart Akku). */
+        private const val RUNDE_MIN_MS = 300L
 
         @Volatile var fahrzeug = Fahrzeug()
             private set
         @Volatile var status = "Gestoppt"
+            private set
+        @Volatile var verbindung = Verbindung.AUS
             private set
         @Volatile var instanz: JarvisService? = null
             private set
@@ -75,8 +84,14 @@ class JarvisService : Service() {
 
     private var tts: TextToSpeech? = null
     private var ttsBereit = false
-    private val wartendeAnsagen = mutableListOf<String>()
-    private var nachAnsage: (() -> Unit)? = null
+    private val wartendeAnsagen = mutableListOf<Pair<String, (() -> Unit)?>>()
+    /** Was nach welchem Satz passieren soll (z. B. nach "Vorlesen?" auf "Ja" hören). */
+    private val nachAnsage = HashMap<String, () -> Unit>()
+    private var ansageNummer = 0
+    private var laufendeAnsagen = 0
+    private lateinit var audio: AudioManager
+    private var fokusAnfrage: AudioFocusRequest? = null
+    private var letzteBenachrichtigung: String? = null
     private var leiste: Leiste? = null
     lateinit var verbrauch: Verbrauch
         private set
@@ -89,24 +104,42 @@ class JarvisService : Service() {
         super.onCreate()
         instanz = this
         verbrauch = Verbrauch(this)
-        zeigeBenachrichtigung("Startet …")
+        audio = getSystemService(Context.AUDIO_SERVICE) as AudioManager
+        if (Build.VERSION.SDK_INT >= 26) {
+            (getSystemService(Context.NOTIFICATION_SERVICE) as NotificationManager)
+                .createNotificationChannel(NotificationChannel(KANAL, "Jarvis", NotificationManager.IMPORTANCE_LOW))
+        }
+        val n = benachrichtigung("Startet …")
+        if (Build.VERSION.SDK_INT >= 29) {
+            startForeground(1, n, ServiceInfo.FOREGROUND_SERVICE_TYPE_CONNECTED_DEVICE)
+        } else {
+            startForeground(1, n)
+        }
         tts = TextToSpeech(this) { s ->
             if (s == TextToSpeech.SUCCESS) {
                 tts?.setLanguage(Locale.GERMAN)
+                // Als Navigationsansage abspielen: Musik wird kurz leiser statt übertönt.
+                tts?.setAudioAttributes(
+                    AudioAttributes.Builder()
+                        .setUsage(AudioAttributes.USAGE_ASSISTANCE_NAVIGATION_GUIDANCE)
+                        .setContentType(AudioAttributes.CONTENT_TYPE_SPEECH)
+                        .build()
+                )
                 waehleStimme()
                 tts?.setOnUtteranceProgressListener(object : UtteranceProgressListener() {
                     override fun onStart(id: String?) {}
                     override fun onDone(id: String?) {
-                        val danach = nachAnsage ?: return
-                        nachAnsage = null
-                        haupt.post(danach)
+                        haupt.post { ansageFertig(id) }
                     }
                     @Deprecated("Deprecated in Java")
-                    override fun onError(id: String?) {}
+                    override fun onError(id: String?) {
+                        haupt.post { ansageFertig(id, mitAktion = false) }
+                    }
                 })
                 ttsBereit = true
-                wartendeAnsagen.forEach { sage(it) }
+                val warten = wartendeAnsagen.toList()
                 wartendeAnsagen.clear()
+                warten.forEach { (text, danach) -> sage(text, danach) }
             }
         }
         zeigeLeiste()
@@ -126,6 +159,7 @@ class JarvisService : Service() {
         verbrauch.speichere()
         leiste?.entferne()
         tts?.shutdown()
+        gibFokusFrei()
         super.onDestroy()
     }
 
@@ -133,30 +167,59 @@ class JarvisService : Service() {
     fun zeigeLeiste() {
         if (leiste == null && Leiste.erlaubt(this)) {
             leiste = Leiste(this, onVorlesen = { liesFehlerVor() }, onSchliessen = { offeneFehler = emptyList(); aktualisiereLeiste() })
+            leiste?.zeigeStatus(verbindung, kurzStatus)
             aktualisiereLeiste()
         }
     }
 
     // ---------- OBD ----------
 
+    /**
+     * Verbinden, abfragen, bei Abbruch neu verbinden.
+     * Die Pause zwischen Versuchen wächst (3, 6, 12 … bis 20 s), damit das Radio nicht dauernd sucht,
+     * wenn das Auto aus ist. Sobald es einmal geklappt hat, geht es wieder schnell.
+     */
     private fun obdSchleife() {
+        var pause = 3000L
         while (aktiv) {
             var client: ObdClient? = null
             try {
-                val (ip, fabrik) = findeBruecke() ?: throw Exception("Handy nicht gefunden. Läuft die Brücke, und sind beide im selben WLAN?")
-                setzeStatus("Verbinde mit Brücke $ip …")
+                setzeStatus(Verbindung.VERBINDE, "Suche Handy …", "Suche Handy …")
+                val (ip, fabrik) = findeBruecke()
+                    ?: throw IOException("Handy nicht gefunden. Läuft die Brücke, und sind beide im selben WLAN?")
+                setzeStatus(Verbindung.VERBINDE, "Verbinde mit Brücke $ip …", "Verbinde …")
                 client = ObdClient(fabrik)
                 client.verbinde(ip, Einstellungen.PORT)
-                setzeStatus("Verbinde mit dem Auto …")
+                setzeStatus(Verbindung.VERBINDE, "Verbinde mit dem Auto …", "Verbinde mit Auto …")
                 client.initialisiere()
-                setzeStatus("Verbunden")
+                pause = 3000L
                 abfragen(client)
             } catch (e: Exception) {
-                setzeStatus("Keine Verbindung: ${e.message}")
-                Thread.sleep(3000)
+                fahrzeug = fahrzeug.ohneLiveWerte()
+                aktualisiereLeiste()
+                setzeStatus(Verbindung.GETRENNT, "Keine Verbindung: ${e.message}", kurzerFehler(e))
+                schlafe(pause)
+                pause = (pause * 2).coerceAtMost(20_000L)
             } finally {
                 client?.trenne()
             }
+        }
+        setzeStatus(Verbindung.AUS, "Gestoppt", "Gestoppt")
+    }
+
+    private fun schlafe(ms: Long) {
+        try { Thread.sleep(ms) } catch (_: InterruptedException) {}
+    }
+
+    /** Ein paar Worte für die Leiste statt der langen Meldung. */
+    private fun kurzerFehler(e: Exception): String {
+        val m = e.message.orEmpty()
+        return when {
+            m.contains("Handy nicht gefunden") -> "Handy nicht gefunden"
+            m.contains("antwortet nicht") || m.contains("UNABLE", true) -> "Auto antwortet nicht"
+            m.contains("Zeitüberschreitung") -> "Auto antwortet nicht"
+            m.contains("refused", true) || m.contains("ECONNREFUSED") -> "Brücke aus?"
+            else -> "Keine Verbindung"
         }
     }
 
@@ -171,14 +234,22 @@ class JarvisService : Service() {
             hatDruck -> "Saugrohrdruck"
             else -> "nicht verfügbar"
         }
-        setzeStatus("Verbunden · Verbrauch über ${quelle()}")
+        setzeStatus(Verbindung.VERBUNDEN, "Verbunden · Verbrauch über ${quelle()}", "Verbunden")
         var luftC = 20
+        var stilleRunden = 0
         var letzteZeit = System.currentTimeMillis()
         var runde = 0
         while (aktiv) {
+            val rundeStart = System.currentTimeMillis()
             var f = fahrzeug
-            obd.leseModus01("0D")?.let { f = f.copy(tempoKmh = it.getOrNull(0)) }
-            obd.leseModus01("0C")?.let { if (it.size >= 2) f = f.copy(drehzahl = (it[0] * 256 + it[1]) / 4) }
+            val tempoRoh = obd.leseModus01("0D")
+            val drehzahlRoh = obd.leseModus01("0C")
+            tempoRoh?.let { f = f.copy(tempoKmh = it.getOrNull(0)) }
+            drehzahlRoh?.let { if (it.size >= 2) f = f.copy(drehzahl = (it[0] * 256 + it[1]) / 4) }
+            // Antwortet das Auto gar nicht mehr (Zündung aus), neu verbinden statt endlos weiterzufragen.
+            if (tempoRoh == null && drehzahlRoh == null) {
+                if (++stilleRunden >= 8) throw IOException("Auto antwortet nicht mehr")
+            } else stilleRunden = 0
             if (runde % 5 == 0) {
                 obd.leseModus01("05")?.let { f = f.copy(kuehlwasserC = it.getOrNull(0)?.minus(40)) }
                 obd.leseSpannung()?.let { f = f.copy(batterieV = it) }
@@ -192,7 +263,7 @@ class JarvisService : Service() {
                 if (gProS == null || (gProS <= 0.0 && f.motorLaeuft)) {
                     // Keine Antwort oder 0 bei laufendem Motor: kein echter Luftmassenmesser, also über den Druck rechnen.
                     hatLuftmasse = false
-                    setzeStatus("Verbunden · Verbrauch über ${quelle()}")
+                    setzeStatus(Verbindung.VERBUNDEN, "Verbunden · Verbrauch über ${quelle()}", "Verbunden")
                 } else {
                     lh = verbrauch.ausLuftmasse(gProS)
                 }
@@ -205,7 +276,7 @@ class JarvisService : Service() {
                     druckFehler = 0
                 } else if (kPa == null && ++druckFehler >= 3) {
                     hatDruck = false
-                    setzeStatus("Verbunden · Verbrauch über ${quelle()}")
+                    setzeStatus(Verbindung.VERBUNDEN, "Verbunden · Verbrauch über ${quelle()}", "Verbunden")
                 }
             }
             val jetzt = System.currentTimeMillis()
@@ -234,6 +305,8 @@ class JarvisService : Service() {
             pruefeWarnungen(f)
             aktualisiereLeiste()
             runde++
+            val rest = RUNDE_MIN_MS - (System.currentTimeMillis() - rundeStart)
+            if (rest > 0) schlafe(rest)
         }
     }
 
@@ -272,11 +345,11 @@ class JarvisService : Service() {
             if (v < LADESPANNUNG_MIN && !warnungLaden) {
                 warnungLaden = true
                 sage("Achtung, Ladespannung niedrig: ${f.spannungText()} Volt. Lichtmaschine prüfen.")
-            }
+            } else if (v >= LADESPANNUNG_MIN + 0.4) warnungLaden = false
         } else if (v < BATTERIE_MIN && !warnungBatterie) {
             warnungBatterie = true
             sage("Batterie schwach: ${f.spannungText()} Volt.")
-        }
+        } else if (v >= BATTERIE_MIN + 0.4) warnungBatterie = false
     }
 
     /** Hört auf den Ruf der Brücke, damit das Radio das Handy in jedem WLAN findet. */
@@ -337,11 +410,54 @@ class JarvisService : Service() {
     /** Spricht einen Satz. [danach] läuft, wenn der Satz zu Ende gesprochen ist. */
     fun sage(text: String, danach: (() -> Unit)? = null) = haupt.post {
         if (!ttsBereit) {
-            wartendeAnsagen += text
+            wartendeAnsagen += text to danach
             return@post
         }
-        nachAnsage = danach
-        tts?.speak(text, TextToSpeech.QUEUE_ADD, null, text.hashCode().toString())
+        val id = "ansage-${ansageNummer++}"
+        if (danach != null) nachAnsage[id] = danach
+        if (laufendeAnsagen++ == 0) holeFokus()
+        val ok = tts?.speak(text, TextToSpeech.QUEUE_ADD, null, id) == TextToSpeech.SUCCESS
+        if (!ok) ansageFertig(id, mitAktion = false)
+    }
+
+    /** Läuft auf dem Haupt-Faden, wenn ein Satz zu Ende ist. */
+    private fun ansageFertig(id: String?, mitAktion: Boolean = true) {
+        val danach = id?.let { nachAnsage.remove(it) }
+        if (laufendeAnsagen > 0 && --laufendeAnsagen == 0) gibFokusFrei()
+        if (mitAktion) danach?.invoke()
+    }
+
+    /** Musik von Android Auto kurz leiser stellen, solange Jarvis spricht. */
+    private fun holeFokus() {
+        try {
+            if (Build.VERSION.SDK_INT >= 26) {
+                val anfrage = AudioFocusRequest.Builder(AudioManager.AUDIOFOCUS_GAIN_TRANSIENT_MAY_DUCK)
+                    .setAudioAttributes(
+                        AudioAttributes.Builder()
+                            .setUsage(AudioAttributes.USAGE_ASSISTANCE_NAVIGATION_GUIDANCE)
+                            .setContentType(AudioAttributes.CONTENT_TYPE_SPEECH)
+                            .build()
+                    )
+                    .build()
+                fokusAnfrage = anfrage
+                audio.requestAudioFocus(anfrage)
+            } else {
+                @Suppress("DEPRECATION")
+                audio.requestAudioFocus(null, AudioManager.STREAM_MUSIC, AudioManager.AUDIOFOCUS_GAIN_TRANSIENT_MAY_DUCK)
+            }
+        } catch (_: Exception) {}
+    }
+
+    private fun gibFokusFrei() {
+        try {
+            if (Build.VERSION.SDK_INT >= 26) {
+                fokusAnfrage?.let { audio.abandonAudioFocusRequest(it) }
+                fokusAnfrage = null
+            } else {
+                @Suppress("DEPRECATION")
+                audio.abandonAudioFocus(null)
+            }
+        } catch (_: Exception) {}
     }
 
     /** Deutsche Stimmen, die ohne Internet funktionieren. */
@@ -407,34 +523,38 @@ class JarvisService : Service() {
 
     private fun aktualisiereLeiste() = haupt.post { leiste?.zeige(fahrzeug, offeneFehler.size) }
 
-    private fun setzeStatus(text: String) {
+    @Volatile private var kurzStatus = "Startet …"
+
+    private fun setzeStatus(v: Verbindung, text: String, kurz: String) {
         status = text
+        verbindung = v
+        kurzStatus = kurz
         zeigeBenachrichtigung(text)
-        haupt.post { leiste?.zeigeStatus(text) }
+        haupt.post { leiste?.zeigeStatus(v, kurz) }
     }
 
+    /** Benachrichtigung nur erneuern, wenn sich der Text ändert. */
+    @Synchronized
     private fun zeigeBenachrichtigung(text: String) {
-        val nm = getSystemService(Context.NOTIFICATION_SERVICE) as NotificationManager
-        if (Build.VERSION.SDK_INT >= 26) {
-            nm.createNotificationChannel(NotificationChannel(KANAL, "Jarvis", NotificationManager.IMPORTANCE_LOW))
-        }
+        if (text == letzteBenachrichtigung || !aktiv) return
+        letzteBenachrichtigung = text
+        (getSystemService(Context.NOTIFICATION_SERVICE) as NotificationManager).notify(1, benachrichtigung(text))
+    }
+
+    private fun benachrichtigung(text: String): Notification {
         val oeffnen = PendingIntent.getActivity(
             this, 0, Intent(this, JarvisActivity::class.java),
             PendingIntent.FLAG_IMMUTABLE or PendingIntent.FLAG_UPDATE_CURRENT
         )
         @Suppress("DEPRECATION")
         val builder = if (Build.VERSION.SDK_INT >= 26) Notification.Builder(this, KANAL) else Notification.Builder(this)
-        val n = builder
+        return builder
             .setContentTitle("Auto Jarvis")
             .setContentText(text)
             .setSmallIcon(android.R.drawable.ic_menu_compass)
+            .setColor(de.autojarvis.Ui.AKZENT)
             .setContentIntent(oeffnen)
             .setOngoing(true)
             .build()
-        if (Build.VERSION.SDK_INT >= 29) {
-            startForeground(1, n, ServiceInfo.FOREGROUND_SERVICE_TYPE_CONNECTED_DEVICE)
-        } else {
-            startForeground(1, n)
-        }
     }
 }

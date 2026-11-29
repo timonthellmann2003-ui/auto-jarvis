@@ -56,12 +56,28 @@ class BridgeService : Service() {
     private var server: ServerSocket? = null
     @Volatile private var bt: BluetoothSocket? = null
     @Volatile private var aktuellesRadio: Socket? = null
+    @Volatile private var verbundenSeit = 0L
+    private var letzteBenachrichtigung: String? = null
     private var wakeLock: PowerManager.WakeLock? = null
 
     override fun onBind(intent: Intent?): IBinder? = null
 
+    override fun onCreate() {
+        super.onCreate()
+        if (Build.VERSION.SDK_INT >= 26) {
+            (getSystemService(Context.NOTIFICATION_SERVICE) as NotificationManager).createNotificationChannel(
+                NotificationChannel(KANAL, "OBD-Brücke", NotificationManager.IMPORTANCE_LOW)
+            )
+        }
+    }
+
     override fun onStartCommand(intent: Intent?, flags: Int, startId: Int): Int {
-        zeigeBenachrichtigung("Startet …")
+        val n = benachrichtigung(if (aktiv) status else "Startet …")
+        if (Build.VERSION.SDK_INT >= 29) {
+            startForeground(1, n, ServiceInfo.FOREGROUND_SERVICE_TYPE_CONNECTED_DEVICE)
+        } else {
+            startForeground(1, n)
+        }
         if (!aktiv) {
             aktiv = true
             laeuft = true
@@ -112,7 +128,7 @@ class BridgeService : Service() {
             } catch (e: IOException) {
                 if (aktiv) {
                     setzeStatus("Serverfehler: ${e.message}")
-                    Thread.sleep(3000)
+                    try { Thread.sleep(3000) } catch (_: InterruptedException) {}
                 }
             }
         }
@@ -121,6 +137,10 @@ class BridgeService : Service() {
     /** Eine Verbindung vom Radio: Befehle an den Adapter weiterreichen, bis das Radio trennt. */
     private fun bedieneRadio(radio: Socket) {
         radio.tcpNoDelay = true
+        radio.keepAlive = true
+        // Das Radio fragt ständig. 45 s Stille heißt: WLAN weg. Dann Platz machen für eine neue Verbindung,
+        // statt ewig auf ein totes Radio zu warten.
+        radio.soTimeout = 45_000
         val adapter = try {
             verbindeBt()
         } catch (e: Exception) {
@@ -131,6 +151,7 @@ class BridgeService : Service() {
         }
         aktuellesRadio = radio
         setzeStatus("Verbunden: Radio ↔ Adapter")
+        verbundenSeit = System.currentTimeMillis()
         try {
             val puffer = ByteArray(1024)
             val ein = radio.getInputStream()
@@ -206,30 +227,28 @@ class BridgeService : Service() {
         if (aktiv) zeigeBenachrichtigung(text)
     }
 
+    /** Benachrichtigung nur erneuern, wenn sich der Text ändert. */
+    @Synchronized
     private fun zeigeBenachrichtigung(text: String) {
-        val nm = getSystemService(Context.NOTIFICATION_SERVICE) as NotificationManager
-        if (Build.VERSION.SDK_INT >= 26) {
-            nm.createNotificationChannel(
-                NotificationChannel(KANAL, "OBD-Brücke", NotificationManager.IMPORTANCE_LOW)
-            )
-        }
+        if (text == letzteBenachrichtigung) return
+        letzteBenachrichtigung = text
+        (getSystemService(Context.NOTIFICATION_SERVICE) as NotificationManager).notify(1, benachrichtigung(text))
+    }
+
+    private fun benachrichtigung(text: String): Notification {
         val oeffnen = PendingIntent.getActivity(
             this, 0, Intent(this, BridgeActivity::class.java),
             PendingIntent.FLAG_IMMUTABLE or PendingIntent.FLAG_UPDATE_CURRENT
         )
         @Suppress("DEPRECATION")
         val builder = if (Build.VERSION.SDK_INT >= 26) Notification.Builder(this, KANAL) else Notification.Builder(this)
-        val n = builder
+        return builder
             .setContentTitle("Auto Jarvis Brücke")
             .setContentText(text)
             .setSmallIcon(android.R.drawable.stat_sys_data_bluetooth)
+            .setColor(de.autojarvis.Ui.AKZENT)
             .setContentIntent(oeffnen)
             .setOngoing(true)
             .build()
-        if (Build.VERSION.SDK_INT >= 29) {
-            startForeground(1, n, ServiceInfo.FOREGROUND_SERVICE_TYPE_CONNECTED_DEVICE)
-        } else {
-            startForeground(1, n)
-        }
     }
 }

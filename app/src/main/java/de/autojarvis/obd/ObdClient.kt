@@ -1,5 +1,6 @@
 package de.autojarvis.obd
 
+import java.io.BufferedInputStream
 import java.io.IOException
 import java.io.InputStream
 import java.io.OutputStream
@@ -25,8 +26,10 @@ class ObdClient(private val socketFactory: SocketFactory = SocketFactory.getDefa
         val s = socketFactory.createSocket()
         s.connect(InetSocketAddress(host, port), 4000)
         s.tcpNoDelay = true
+        s.keepAlive = true
         socket = s
-        ein = s.getInputStream()
+        // Gepuffert lesen: sonst kostet jedes einzelne Zeichen einen Aufruf ans System.
+        ein = BufferedInputStream(s.getInputStream(), 512)
         aus = s.getOutputStream()
     }
 

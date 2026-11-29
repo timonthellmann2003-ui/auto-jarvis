@@ -27,6 +27,10 @@ data class Fahrzeug(
             return if (v >= 5) lh / v * 100 else null
         }
 
+    /** Bei Verbindungsabbruch: alte Live-Werte nicht weiter anzeigen, Durchschnitte behalten. */
+    fun ohneLiveWerte(): Fahrzeug =
+        copy(tempoKmh = null, drehzahl = null, kuehlwasserC = null, batterieV = null, verbrauchLh = null)
+
     fun spannungText(): String? = batterieV?.let { komma(it) }
 
     /** "6,4 L/100" beim Fahren, "0,8 L/h" im Stand. */

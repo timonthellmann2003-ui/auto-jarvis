@@ -33,8 +33,9 @@
 
     <application
         android:label="Auto Jarvis"
-        android:icon="@android:drawable/ic_menu_compass"
-        android:theme="@android:style/Theme.DeviceDefault.NoActionBar"
+        android:icon="@drawable/ic_launcher"
+        android:roundIcon="@drawable/ic_launcher"
+        android:theme="@style/Jarvis"
         android:supportsRtl="false">
 
         <activity
