@@ -55,6 +55,14 @@ object Einstellungen {
     fun adapterAdresse(c: Context): String? = prefs(c).getString("adapter", null)
     fun setzeAdapterAdresse(c: Context, adresse: String) = prefs(c).edit().putString("adapter", adresse).apply()
 
+    /** PIN des OBD-Adapters, den das Handy selbst eingibt (Vgate: 1234). */
+    fun adapterPin(c: Context): String = prefs(c).getString("adapter_pin", "1234") ?: "1234"
+    fun setzeAdapterPin(c: Context, pin: String) = prefs(c).edit().putString("adapter_pin", pin.trim()).apply()
+
+    /** Bluetooth des Autos (Radio): verbindet sich das Handy damit, startet die Brücke von selbst. */
+    fun autoAdresse(c: Context): String? = prefs(c).getString("auto_bt", null)
+    fun setzeAutoAdresse(c: Context, adresse: String?) = prefs(c).edit().putString("auto_bt", adresse).apply()
+
     /** Leer = Handy automatisch über den Hotspot finden. */
     fun brueckeIp(c: Context): String = prefs(c).getString("bruecke_ip", "") ?: ""
     fun setzeBrueckeIp(c: Context, ip: String) = prefs(c).edit().putString("bruecke_ip", ip.trim()).apply()
