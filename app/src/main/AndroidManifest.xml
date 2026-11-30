@@ -53,6 +53,16 @@
             android:name=".jarvis.JarvisActivity"
             android:screenOrientation="landscape" />
 
+        <!-- Brücke startet von selbst, wenn sich das Handy mit dem Auto verbindet -->
+        <receiver
+            android:name=".bridge.AutoStart"
+            android:exported="true">
+            <intent-filter>
+                <action android:name="android.bluetooth.device.action.ACL_CONNECTED" />
+                <action android:name="android.bluetooth.device.action.ACL_DISCONNECTED" />
+            </intent-filter>
+        </receiver>
+
         <service
             android:name=".bridge.BridgeService"
             android:exported="false"

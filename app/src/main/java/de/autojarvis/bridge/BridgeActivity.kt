@@ -12,6 +12,8 @@ import android.os.Build
 import android.os.Bundle
 import android.os.Handler
 import android.os.Looper
+import android.text.InputType
+import android.widget.EditText
 import android.widget.TextView
 import de.autojarvis.Einstellungen
 import de.autojarvis.MainActivity
@@ -22,6 +24,8 @@ class BridgeActivity : Activity() {
 
     private lateinit var statusText: TextView
     private lateinit var adapterText: TextView
+    private lateinit var autoText: TextView
+    private var pinHelfer: PinHelfer? = null
     private val handler = Handler(Looper.getMainLooper())
     private val aktualisieren = object : Runnable {
         override fun run() {
@@ -39,9 +43,13 @@ class BridgeActivity : Activity() {
         layout.addView(ui.text("Das Handy verbindet sich per Bluetooth mit dem OBD-Adapter und reicht die Daten per Hotspot an das Radio weiter.", 16f))
         adapterText = ui.text("")
         layout.addView(adapterText)
+        autoText = ui.text("", 16f)
+        layout.addView(autoText)
         statusText = ui.text("Status: –")
         layout.addView(statusText)
         layout.addView(ui.knopf("Adapter auswählen") { waehleAdapter() })
+        layout.addView(ui.knopf("Auto wählen (Auto-Start)", Ui.KACHEL) { waehleAuto() })
+        layout.addView(ui.knopf("Adapter-PIN ändern", Ui.KACHEL) { aenderePin() })
         layout.addView(ui.knopf("Brücke starten") { starte() })
         layout.addView(ui.knopf("Brücke stoppen", Ui.KACHEL) { BridgeService.stop(this) })
         layout.addView(ui.knopf("Gerätemodus ändern", Ui.KACHEL) {
@@ -61,10 +69,14 @@ class BridgeActivity : Activity() {
     override fun onResume() {
         super.onResume()
         handler.post(aktualisieren)
+        // Solange dieser Bildschirm offen ist, gibt die App den Adapter-PIN selbst ein.
+        if (hatBluetoothRecht() && pinHelfer == null) pinHelfer = PinHelfer.anmelden(this)
     }
 
     override fun onPause() {
         handler.removeCallbacks(aktualisieren)
+        PinHelfer.abmelden(this, pinHelfer)
+        pinHelfer = null
         super.onPause()
     }
 
@@ -104,7 +116,61 @@ class BridgeActivity : Activity() {
         val name = if (adresse != null && hatBluetoothRecht()) {
             gekoppelteGeraete().firstOrNull { it.second == adresse }?.first ?: adresse
         } else adresse
-        adapterText.text = "Adapter: ${name ?: "noch nicht gewählt"}"
+        adapterText.text = "Adapter: ${name ?: "noch nicht gewählt"}  ·  PIN ${Einstellungen.adapterPin(this)}"
+        val auto = Einstellungen.autoAdresse(this)
+        val autoName = if (auto != null && hatBluetoothRecht()) {
+            gekoppelteGeraete().firstOrNull { it.second == auto }?.first ?: auto
+        } else auto
+        autoText.text = if (autoName == null) {
+            "Auto-Start: aus. Tippe auf \"Auto wählen\", dann startet die Brücke von selbst, sobald dein Handy mit dem Radio verbunden ist."
+        } else {
+            "Auto-Start: an ($autoName). Die Brücke startet von selbst, wenn du ins Auto steigst."
+        }
+    }
+
+    /** Das Radio (Bluetooth vom Auto) wählen. Verbindet sich das Handy damit, startet die Brücke allein. */
+    private fun waehleAuto() {
+        if (!hatBluetoothRecht()) {
+            frageBerechtigungen()
+            return
+        }
+        val adapter = Einstellungen.adapterAdresse(this)
+        val geraete = gekoppelteGeraete().filter { it.second != adapter }
+        if (geraete.isEmpty()) {
+            AlertDialog.Builder(this)
+                .setTitle("Kein Auto gefunden")
+                .setMessage("Koppel das Handy zuerst einmal per Bluetooth mit dem Radio (wie fürs Telefonieren).")
+                .setPositiveButton("OK", null)
+                .show()
+            return
+        }
+        val namen = geraete.map { it.first } + "Auto-Start ausschalten"
+        AlertDialog.Builder(this)
+            .setTitle("Welches Gerät ist dein Auto?")
+            .setItems(namen.toTypedArray()) { _, i ->
+                Einstellungen.setzeAutoAdresse(this, geraete.getOrNull(i)?.second)
+                zeigeAdapter()
+            }
+            .show()
+    }
+
+    private fun aenderePin() {
+        val feld = EditText(this).apply {
+            inputType = InputType.TYPE_CLASS_NUMBER
+            setText(Einstellungen.adapterPin(this@BridgeActivity))
+            setSelection(text.length)
+        }
+        AlertDialog.Builder(this)
+            .setTitle("PIN vom OBD-Adapter")
+            .setMessage("Meist 1234 oder 0000. Die App gibt ihn dann selbst ein.")
+            .setView(feld)
+            .setPositiveButton("Speichern") { _, _ ->
+                val pin = feld.text.toString().trim()
+                if (pin.isNotEmpty()) Einstellungen.setzeAdapterPin(this, pin)
+                zeigeAdapter()
+            }
+            .setNegativeButton("Abbrechen", null)
+            .show()
     }
 
     @SuppressLint("MissingPermission")

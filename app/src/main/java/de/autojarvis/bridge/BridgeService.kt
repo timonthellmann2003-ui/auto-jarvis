@@ -59,6 +59,7 @@ class BridgeService : Service() {
     @Volatile private var verbundenSeit = 0L
     private var letzteBenachrichtigung: String? = null
     private var wakeLock: PowerManager.WakeLock? = null
+    private var pinHelfer: PinHelfer? = null
 
     override fun onBind(intent: Intent?): IBinder? = null
 
@@ -84,6 +85,7 @@ class BridgeService : Service() {
             wakeLock = (getSystemService(Context.POWER_SERVICE) as PowerManager)
                 .newWakeLock(PowerManager.PARTIAL_WAKE_LOCK, "autojarvis:bruecke")
                 .apply { acquire() }
+            pinHelfer = PinHelfer.anmelden(this)
             thread(name = "bruecke-server") { serverSchleife() }
             thread(name = "bruecke-ruf") { rufSchleife() }
         }
@@ -96,6 +98,8 @@ class BridgeService : Service() {
         setzeStatus("Gestoppt")
         try { server?.close() } catch (_: IOException) {}
         schliesseBt()
+        PinHelfer.abmelden(this, pinHelfer)
+        pinHelfer = null
         wakeLock?.let { if (it.isHeld) it.release() }
         super.onDestroy()
     }
@@ -205,12 +209,31 @@ class BridgeService : Service() {
         setzeStatus("Verbinde mit ${geraet.name ?: adresse} …")
         // Braucht ab Android 12 die Scan-Berechtigung; ohne läuft die Verbindung trotzdem.
         try { btAdapter.cancelDiscovery() } catch (_: SecurityException) {}
-        val socket = try {
-            geraet.createRfcommSocketToServiceRecord(SPP_UUID).also { it.connect() }
-        } catch (e: IOException) {
-            // Manche Adapter brauchen die unsichere Variante.
-            geraet.createInsecureRfcommSocketToServiceRecord(SPP_UUID).also { it.connect() }
+        // Erst ohne Kopplung versuchen: dann fragt Android gar nicht nach dem PIN.
+        // Klappt das nicht, sicher verbinden (PIN gibt der PinHelfer selbst ein), zuletzt Kanal 1 direkt.
+        val versuche: List<() -> BluetoothSocket> = listOf(
+            { geraet.createInsecureRfcommSocketToServiceRecord(SPP_UUID) },
+            { geraet.createRfcommSocketToServiceRecord(SPP_UUID) },
+            {
+                geraet.javaClass.getMethod("createRfcommSocket", Int::class.javaPrimitiveType)
+                    .invoke(geraet, 1) as BluetoothSocket
+            }
+        )
+        var fehler: Exception? = null
+        var socket: BluetoothSocket? = null
+        for (versuch in versuche) {
+            var s: BluetoothSocket? = null
+            try {
+                s = versuch()
+                s.connect()
+                socket = s
+                break
+            } catch (e: Exception) {
+                fehler = e
+                try { s?.close() } catch (_: IOException) {}
+            }
         }
+        if (socket == null) throw IOException(fehler?.message ?: "Verbindung fehlgeschlagen")
         bt = socket
         thread(name = "adapter-leser") { adapterLeser(socket) }
         return socket
